@@ -1,87 +1,3 @@
-<?php
-/* Reels Saver – single file (page + secure API proxy). Upload as index.php */
-const API_BASE = 'https://ig-api.ytmp3world.online';
-const API_KEY  = 'sk_live_80e8633c7f42dd1a9e3d3a3bcf796c98';
-
-$action = $_GET['action'] ?? '';
-
-/* ---------- 1) Extract: returns items with key-free links ---------- */
-if ($action === 'extract') {
-  header('Content-Type: application/json; charset=utf-8');
-  header('Cache-Control: no-store');
-  $url = trim($_GET['url'] ?? '');
-  if (!preg_match('~^https?://(www\.)?instagram\.com/(reel|reels|p|tv)/~i', $url)) {
-    http_response_code(400);
-    echo json_encode(['ok' => false, 'error' => 'Invalid Instagram link']);
-    exit;
-  }
-
-  $ch = curl_init(API_BASE . '/api/extract?url=' . urlencode($url) . '&api_key=' . API_KEY);
-  curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 40]);
-  $raw  = curl_exec($ch);
-  $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-  curl_close($ch);
-
-  $data = $raw ? json_decode($raw, true) : null;
-  if (!$data) {
-    http_response_code(502);
-    echo json_encode(['ok' => false, 'error' => 'API unreachable']);
-    exit;
-  }
-  if (empty($data['ok']) || empty($data['items'])) {
-    http_response_code($code >= 400 ? $code : 404);
-    echo json_encode(['ok' => false, 'error' => $data['error'] ?? $data['message'] ?? 'Reel not found']);
-    exit;
-  }
-
-  $wrap = function ($u) {
-    if (!$u) return null;
-    $p = parse_url($u);
-    if (empty($p['path'])) return null;
-    parse_str($p['query'] ?? '', $q);
-    unset($q['api_key']);
-    return '?action=dl&p=' . rawurlencode($p['path'] . '?' . http_build_query($q));
-  };
-
-  $items = [];
-  foreach ($data['items'] as $it) {
-    $items[] = [
-      'type'         => $it['type'] ?? 'video',
-      'thumb'        => $it['thumb'] ?? '',
-      'download_url' => $wrap($it['download_url'] ?? ''),
-      'audio_url'    => $wrap($it['audio_url'] ?? ''),
-    ];
-  }
-  echo json_encode(['ok' => true, 'items' => $items, 'meta' => ['code' => $data['meta']['code'] ?? '']], JSON_UNESCAPED_SLASHES);
-  exit;
-}
-
-/* ---------- 2) Download: streams file, adds the key server-side ---------- */
-if ($action === 'dl') {
-  $p = $_GET['p'] ?? '';
-  if (!preg_match('~^/download(-audio)?\?~', $p)) {
-    http_response_code(400);
-    exit('Bad request');
-  }
-  @set_time_limit(0);
-  while (ob_get_level()) ob_end_clean();
-
-  $ch = curl_init(API_BASE . $p . '&api_key=' . API_KEY);
-  curl_setopt_array($ch, [
-    CURLOPT_FOLLOWLOCATION => true,
-    CURLOPT_TIMEOUT        => 0,
-    CURLOPT_HEADERFUNCTION => function ($c, $line) {
-      if (preg_match('/^HTTP\/\S+\s+(\d+)/', $line, $m)) http_response_code((int)$m[1]);
-      elseif (preg_match('/^(content-type|content-length|content-disposition):/i', $line)) header(trim($line));
-      return strlen($line);
-    },
-    CURLOPT_WRITEFUNCTION  => function ($c, $chunk) { echo $chunk; flush(); return strlen($chunk); },
-  ]);
-  curl_exec($ch);
-  curl_close($ch);
-  exit;
-}
-?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -357,6 +273,12 @@ body.dark .toast{background:#f8fafc;color:#0f172a}
 <div class="toast" id="toast"></div>
 
 <script>
+/* ============ CONFIG ============ */
+// WARNING: this key is visible to anyone viewing the page source.
+// Safer: point API_URL at your own PHP proxy and remove API_KEY.
+const API_URL = 'https://ig-api.ytmp3world.online/api/extract';
+const API_KEY = 'sk_live_80e8633c7f42dd1a9e3d3a3bcf796c98';
+
 /* ============ HELPERS ============ */
 const $ = id => document.getElementById(id);
 const toast = $('toast');
@@ -399,7 +321,7 @@ downloadBtn.addEventListener('click', async () => {
   showToast('Fetching reel...', 'hourglass_top');
 
   try {
-    const res = await fetch(`?action=extract&url=${encodeURIComponent(link)}`);
+    const res = await fetch(`${API_URL}?url=${encodeURIComponent(link)}&api_key=${API_KEY}`);
     const data = await res.json();
     if (!data.ok || !data.items || !data.items.length) throw new Error(data.error || data.message || 'Not found');
 
@@ -420,7 +342,7 @@ downloadBtn.addEventListener('click', async () => {
     showToast('Preview ready', 'visibility');
     setTimeout(() => previewCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 100);
   } catch (err) {
-    showToast(err.message || 'Could not fetch this reel', 'error');
+    showToast('Could not fetch this reel', 'error');
   } finally {
     downloadBtn.classList.remove('loading');
   }
